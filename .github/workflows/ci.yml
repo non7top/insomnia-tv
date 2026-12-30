@@ -56,8 +56,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y lcov
-          lcov --capture --directory . --build-directory . --ignore-errors gcov --output-file .pio/build/native/coverage.info
-          lcov --remove .pio/build/native/coverage.info '*/test/*' '*/.pio/*' --ignore-errors unused --output-file .pio/build/native/coverage.info
+          lcov --capture --directory . --ignore-errors gcov --output-file .pio/build/native/coverage.info
+          # GCC 15 makes lcov 2.4 reject every uncalled lambda ("not hit but line N is").
+          lcov --remove .pio/build/native/coverage.info '*/test/*' '*/.pio/*' --ignore-errors unused,inconsistent --rc max_message_count=0 --output-file .pio/build/native/coverage.info 2> lcov-remove.log || { cat lcov-remove.log; exit 1; }
+          cat lcov-remove.log
+          if grep -F '(inconsistent)' lcov-remove.log | grep -vE 'is not hit but line [0-9]+ is[:.]'; then
+            echo "::error::unexpected lcov inconsistency"
+            exit 1
+          fi
 
       - name: Upload coverage artifact
         if: always()
