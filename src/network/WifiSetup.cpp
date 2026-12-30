@@ -7,8 +7,6 @@
 #include <string>
 #include <vector>
 
-#include "../config/SystemCredentials.h"
-
 #if defined(ARDUINO)
 #include <ArduinoOTA.h>
 #include <ESP32Ping.h>
@@ -103,18 +101,29 @@ void WifiSetup::begin() {
   Serial.print("[insomniaTV] IP address: ");
   Serial.println(WiFi.localIP());
 
-  ArduinoOTA.setHostname(apName.c_str());
-  ArduinoOTA.setPassword(kSystemPassword);
-  ArduinoOTA.onStart([]() { Serial.println("OTA Start"); });
-  ArduinoOTA.begin();
-
   pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
 #endif
 }
 
+void WifiSetup::beginOta(const DeviceCredentials& credentials) {
+  if (!credentials.ready()) {
+    return;
+  }
+#if defined(ARDUINO)
+  std::string hostname = "insomnia-" + getChipId();
+  ArduinoOTA.setHostname(hostname.c_str());
+  ArduinoOTA.setPassword(credentials.password().c_str());
+  ArduinoOTA.onStart([]() { Serial.println("OTA Start"); });
+  ArduinoOTA.begin();
+#endif
+  _otaStarted = true;
+}
+
 void WifiSetup::handleResetButton() {
 #if defined(ARDUINO)
-  ArduinoOTA.handle();
+  if (_otaStarted) {
+    ArduinoOTA.handle();
+  }
   // Active low button
   bool currentVal = (digitalRead(RESET_BUTTON_PIN) == LOW);
 

@@ -115,7 +115,7 @@ The C++ namespace follows **PascalCase** to align with Arduino/ESP-IDF standards
     "power_off_database": [],
     "learned_codes_path": "/ir_learned.json"
   },
-  "web": { "port": 80, "auth_enabled": false }
+  "web": { "port": 80 }
 }
 ```
 

@@ -65,7 +65,7 @@ ConfigStatus ConfigManager::save() {
       return ConfigStatus::WriteFailed;
     }
   }
-  // Write to a temp file then rename for atomicity — a power cut during
+  // Write to a temp file then rename for atomicity - a power cut during
   // the write leaves the old file intact rather than a partial corrupt one.
   static const char* kTmpPath = "/config/insomnia_tv.json.tmp";
   File file = LittleFS.open(kTmpPath, "w");
@@ -217,7 +217,6 @@ void ConfigManager::resetToDefaults() {
   d.irPowerBits = 32;
   d.irLearnedCodesPath = "/ir_learned.json";
   d.webPort = 80;
-  d.webAuthEnabled = false;
   d.sensorsJson = "[]";
   d.configVersion = 1;
   current_ = d;
@@ -287,7 +286,6 @@ bool ConfigManager::parseJson_(const std::string& json, Config& out) {
 
   if (doc["web"].is<JsonObject>()) {
     out.webPort = doc["web"]["port"] | 80;
-    out.webAuthEnabled = doc["web"]["auth_enabled"] | false;
   }
 
   if (doc["sensors"].is<JsonArray>()) {
@@ -350,7 +348,6 @@ std::string ConfigManager::toJson_(const Config& cfg) {
 
   JsonObject web = doc["web"].to<JsonObject>();
   web["port"] = cfg.webPort;
-  web["auth_enabled"] = cfg.webAuthEnabled;
 
   if (!cfg.sensorsJson.empty()) {
     JsonDocument sensorDoc;

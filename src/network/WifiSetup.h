@@ -8,6 +8,7 @@
 #include <atomic>
 #include <string>
 
+#include "../config/DeviceCredentials.h"
 #include "WifiWatchdog.h"
 
 namespace InsomniaTV {
@@ -23,6 +24,12 @@ public:
    * @brief Initializes WiFi connection or starts AP portal if not configured.
    */
   void begin();
+
+  /**
+   * @brief Starts ArduinoOTA, only if the credentials are loaded. Call after
+   * begin().
+   */
+  void beginOta(const DeviceCredentials& credentials);
 
   /**
    * @brief Checks if reset button is held for 10 seconds and resets WiFi if so.
@@ -48,6 +55,7 @@ private:
   std::string getChipId();
   uint32_t _buttonPressStart;
   bool _isButtonPressed;
+  bool _otaStarted = false;
   std::atomic<bool> _portalActive{false};
 };
 

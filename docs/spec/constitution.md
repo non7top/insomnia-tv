@@ -7,5 +7,5 @@ Working principles for changes to this repository. Short on purpose; each one ex
 3. **State is read, not assumed.** A command that toggles (Samsung `KEY_POWER`) is sent only after reading the current state. A stub that reports success without acting (the IR driver today) is a known gap, listed in the spec, not a feature.
 4. **Everything goes through a PR.** No direct pushes to `master`. CI must pass: lint, format, native unit tests, and the firmware build. The PlatformIO version is pinned (<6.2) because 6.2.0 broke the build.
 5. **Verify on the device before calling it done.** Native tests and CI prove compilation and logic; behaviour against the real TV and network is checked on hardware, and PR descriptions say which of the two was done.
-6. **No secrets in the repo.** The hardcoded web credentials are a known violation (#51), not a pattern to copy.
+6. **No secrets in the repo.** No built-in default passwords either; each device generates its own.
 7. **Docs describe what exists.** `docs/spec/spec.md` states what is built, stubbed, or planned; update it in the same PR that changes behaviour.

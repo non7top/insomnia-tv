@@ -9,6 +9,7 @@
 #endif
 
 #include "../config/ConfigManager.h"
+#include "../config/DeviceCredentials.h"
 #include "../discovery/SamsungTvDiscovery.h"
 #include "../ir/ActivityTracker.h"
 #include "../state/SleepStateMachine.h"
@@ -27,9 +28,11 @@ public:
    * @param port The server port.
    * @param discovery Reference to the TV discovery service.
    * @param configMgr Reference to the ConfigManager.
+   * @param credentials Required by every request; nothing is served until
+   * they are loaded.
    */
   WebServer(uint16_t port, SamsungTvDiscovery& discovery,
-            ConfigManager& configMgr);
+            ConfigManager& configMgr, const DeviceCredentials& credentials);
 
   /**
    * @brief Starts the web server.

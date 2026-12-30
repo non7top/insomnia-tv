@@ -15,6 +15,8 @@
 #include <string>
 
 #include "config/ConfigManager.h"
+#include "config/DeviceCredentials.h"
+#include "config/NvsCredentialStore.h"
 #include "discovery/SamsungTvDiscovery.h"
 #include "hal/SystemClock.h"
 #include "ir/ActivityTracker.h"
@@ -31,7 +33,7 @@
 // Onboard LED (active-low) for nologo C3 super mini
 #define STATUS_LED_PIN 8
 
-// IR blaster/receiver pins — no physical IR hardware attached yet;
+// IR blaster/receiver pins - no physical IR hardware attached yet;
 // IrDriver::begin()/send()/receive() are no-op stubs today, so these are
 // placeholders, safe to wire ahead of the real hardware (see #48).
 #define IR_TX_PIN 4
@@ -49,7 +51,8 @@ static constexpr int kStatusLedMaxBrightness = 60;
 static InsomniaTV::ConfigManager configMgr;
 static InsomniaTV::WifiSetup wifiSetup;
 static InsomniaTV::SamsungTvDiscovery tvDiscovery;
-static InsomniaTV::WebServer webServer(80, tvDiscovery, configMgr);
+static InsomniaTV::DeviceCredentials credentials;
+static InsomniaTV::WebServer webServer(80, tvDiscovery, configMgr, credentials);
 static InsomniaTV::SystemClock systemClock;
 static InsomniaTV::IrDriver irDriver(IR_TX_PIN, IR_RX_PIN);
 static InsomniaTV::ArduinoSamsungTransport samsungTransport;
@@ -153,14 +156,14 @@ void setup() {
 
   Serial.println("\n[insomniaTV] Initializing...");
 
-  // Status LED — slow breathing heartbeat (active-low), on its own task
+  // Status LED - slow breathing heartbeat (active-low), on its own task
   ledcAttach(STATUS_LED_PIN, kStatusLedFreqHz, kStatusLedResolutionBits);
   ledcWrite(STATUS_LED_PIN, 255);  // start off
   xTaskCreate(statusLedTask, "status_led", 2048, NULL, 1, NULL);
   xTaskCreate(sensorPollTask, "sensor_tick", 4096, NULL, 1, NULL);
   xTaskCreate(wifiWatchdogTask, "wifi_watchdog", 4096, NULL, 1, NULL);
 
-  // Filesystem — must be mounted before any config or file-manager access
+  // Filesystem - must be mounted before any config or file-manager access
   if (!LittleFS.begin(true)) {
     Serial.println("[insomniaTV] LittleFS mount failed");
   }
@@ -189,7 +192,21 @@ void setup() {
   // WiFi Setup
   wifiSetup.begin();
 
-  // Samsung network control — pairing is done from the web UI; the token it
+  // After WiFi: the hardware RNG needs the radio on.
+  InsomniaTV::NvsCredentialStore credentialStore;
+  if (credentials.load(credentialStore,
+                       [] { return static_cast<uint8_t>(esp_random()); })) {
+    // Serial is the only place the password is shown: it needs physical access.
+    Serial.printf("[insomniaTV] Web/OTA login: %s / %s\n",
+                  InsomniaTV::DeviceCredentials::kUsername,
+                  credentials.password().c_str());
+  } else {
+    Serial.println(
+        "[insomniaTV] No device password (NVS failed): web and OTA disabled");
+  }
+  wifiSetup.beginOta(credentials);
+
+  // Samsung network control - pairing is done from the web UI; the token it
   // yields is persisted so power-off keeps working across reboots.
   samsungTv.configure(configMgr.get().tvControlHost,
                       configMgr.get().tvControlToken,
@@ -210,7 +227,7 @@ void setup() {
   InsomniaTV::SensorManager::instance().init(
       configMgr.get().sensorsJson.c_str(), tvDiscovery);
 
-  // TV State Machine — restore detection-sensor config from stored JSON
+  // TV State Machine - restore detection-sensor config from stored JSON
   Serial.println("[insomniaTV] Initializing TV state machine...");
   tvSm = new InsomniaTV::TvStateMachine(InsomniaTV::SensorManager::instance());
   {
@@ -239,7 +256,7 @@ void setup() {
     tvSm->begin(tvDoc);
   }
 
-  // Sleep State Machine — inactivity timeout from behavior config
+  // Sleep State Machine - inactivity timeout from behavior config
   uint32_t timeoutMs =
       static_cast<uint32_t>(configMgr.get().inactivityTimeoutMin) * 60000UL;
   sleepSm = new InsomniaTV::SleepStateMachine(systemClock, timeoutMs);
@@ -250,7 +267,7 @@ void setup() {
     }
   });
 
-  // IR — begin() is a no-op until real hardware exists (see #48); safe to
+  // IR - begin() is a no-op until real hardware exists (see #48); safe to
   // wire the call sites now so nothing else needs to change once it's real.
   irDriver.begin();
   activityTracker = new InsomniaTV::ActivityTracker(timeoutMs);
@@ -287,10 +304,10 @@ void setup() {
     irDriver.send(c.irPowerProtocol, c.irPowerCode, c.irPowerBits);
   });
 
-  // Interim, testable activity signal — no real IR hardware to detect
+  // Interim, testable activity signal - no real IR hardware to detect
   // remote-control activity yet, so treat a configured "presence_phone"
   // ping sensor (reserved id, not a schema field) as a stand-in presence
-  // signal. This is a test/stub convention, not the final design — see
+  // signal. This is a test/stub convention, not the final design - see
   // #62 for the planned generalized presence-fusion replacement.
   InsomniaTV::SensorManager::instance().subscribeValueChange(
       [](const std::string& id, bool value) {
@@ -327,7 +344,7 @@ void loop() {
   }
 
   // No-op today (IrDriver::receive()/hasDecoded() are stubs) until real IR
-  // hardware exists — see #48.
+  // hardware exists - see #48.
   irDriver.receive();
   if (irDriver.hasDecoded() && activityTracker != nullptr &&
       sleepSm != nullptr) {

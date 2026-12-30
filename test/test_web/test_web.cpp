@@ -8,10 +8,12 @@
 #include <string>
 #include <vector>
 
-#include "config/SystemCredentials.h"
+#include "config/DeviceCredentials.h"
 #include "web/UpdateCompletion.h"
 
+using InsomniaTV::DeviceCredentials;
 using InsomniaTV::handleUpdateCompletion;
+using InsomniaTV::ICredentialStore;
 using InsomniaTV::IRebootSequencer;
 
 // Returns the project root by stripping everything from "/test/" in __FILE__.
@@ -68,39 +70,92 @@ static std::string readFile(const std::string& filePath) {
   return ss.str();
 }
 
-// ---------------------------------------------------------------------------
-// Test: the shared system credentials constants are actually non-empty.
-// ---------------------------------------------------------------------------
-void test_system_credentials_non_empty() {
-  TEST_ASSERT_TRUE(InsomniaTV::kSystemUsername[0] != '\0');
-  TEST_ASSERT_TRUE(InsomniaTV::kSystemPassword[0] != '\0');
+class FakeCredentialStore : public ICredentialStore {
+public:
+  std::string stored;
+  bool failWrite = false;
+  bool dropWrite = false;
+  int writes = 0;
+
+  bool read(std::string& out) override {
+    out = stored;
+    return !stored.empty();
+  }
+  bool write(const std::string& password) override {
+    writes++;
+    if (failWrite)
+      return false;
+    if (!dropWrite)
+      stored = password;
+    return true;
+  }
+};
+
+static uint8_t counter = 0;
+static uint8_t nextByte() {
+  return counter++;
+}
+
+void test_credentials_none_before_load() {
+  DeviceCredentials creds;
+  TEST_ASSERT_FALSE(creds.ready());
+  TEST_ASSERT_EQUAL_STRING("", creds.password().c_str());
+}
+
+void test_credentials_generated_and_persisted_on_first_boot() {
+  FakeCredentialStore store;
+  DeviceCredentials creds;
+  counter = 0;
+  TEST_ASSERT_TRUE(creds.load(store, nextByte));
+  TEST_ASSERT_EQUAL_STRING("abcdefghijkmnpqr", creds.password().c_str());
+  TEST_ASSERT_EQUAL_STRING(creds.password().c_str(), store.stored.c_str());
+
+  DeviceCredentials afterReboot;
+  TEST_ASSERT_TRUE(afterReboot.load(store, nextByte));
+  TEST_ASSERT_EQUAL_STRING(creds.password().c_str(),
+                           afterReboot.password().c_str());
+  TEST_ASSERT_EQUAL_INT(1, store.writes);
+}
+
+void test_credentials_too_short_stored_value_is_replaced() {
+  FakeCredentialStore store;
+  store.stored = "short";
+  DeviceCredentials creds;
+  TEST_ASSERT_TRUE(creds.load(store, nextByte));
+  TEST_ASSERT_EQUAL_INT(DeviceCredentials::kGeneratedLength,
+                        creds.password().size());
+}
+
+void test_credentials_closed_when_write_fails() {
+  FakeCredentialStore store;
+  store.failWrite = true;
+  DeviceCredentials creds;
+  TEST_ASSERT_FALSE(creds.load(store, nextByte));
+  TEST_ASSERT_FALSE(creds.ready());
+}
+
+void test_credentials_closed_when_write_does_not_persist() {
+  FakeCredentialStore store;
+  store.dropWrite = true;
+  DeviceCredentials creds;
+  TEST_ASSERT_FALSE(creds.load(store, nextByte));
+  TEST_ASSERT_FALSE(creds.ready());
 }
 
 // ---------------------------------------------------------------------------
-// Regression guard: WebServer.cpp and WifiSetup.cpp must authenticate via
-// the shared SystemCredentials constants, not a re-duplicated hardcoded
-// literal that can drift out of sync with it (#64).
+// The route table only builds for the device, so this checks the source: the
+// auth gate must be registered before any route.
 // ---------------------------------------------------------------------------
-void test_no_duplicate_hardcoded_credentials() {
+void test_auth_gate_registered_before_routes() {
   std::string webServer = readFile(projectRoot() + "/src/web/WebServer.cpp");
-  std::string wifiSetup =
-      readFile(projectRoot() + "/src/network/WifiSetup.cpp");
-  TEST_ASSERT_TRUE_MESSAGE(!webServer.empty(),
-                           "Cannot open src/web/WebServer.cpp for inspection");
-  TEST_ASSERT_TRUE_MESSAGE(
-      !wifiSetup.empty(),
-      "Cannot open src/network/WifiSetup.cpp for inspection");
-
-  TEST_ASSERT_EQUAL_INT_MESSAGE(
-      static_cast<int>(std::string::npos),
-      static_cast<int>(webServer.find("authenticate(\"admin\", \"insomnia\")")),
-      "WebServer.cpp has a re-duplicated hardcoded credential literal -- "
-      "use kSystemUsername/kSystemPassword instead");
-  TEST_ASSERT_EQUAL_INT_MESSAGE(
-      static_cast<int>(std::string::npos),
-      static_cast<int>(wifiSetup.find("setPassword(\"insomnia\")")),
-      "WifiSetup.cpp has a re-duplicated hardcoded credential literal -- "
-      "use kSystemPassword instead");
+  auto gate = webServer.find("_server.addHandler(new AuthGate(");
+  auto routes = webServer.find("  setupRoutes();");
+  auto events = webServer.find("_server.addHandler(&events)");
+  TEST_ASSERT_TRUE(gate != std::string::npos);
+  TEST_ASSERT_TRUE(routes != std::string::npos && gate < routes);
+  TEST_ASSERT_TRUE(events != std::string::npos);
+  TEST_ASSERT_TRUE(webServer.find("_server.on(") >
+                   webServer.find("void WebServer::setupRoutes()"));
 }
 
 // ---------------------------------------------------------------------------
@@ -157,8 +212,12 @@ void test_update_completion_no_restart_on_failure() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_webserver_no_curly_quotes);
-  RUN_TEST(test_system_credentials_non_empty);
-  RUN_TEST(test_no_duplicate_hardcoded_credentials);
+  RUN_TEST(test_credentials_none_before_load);
+  RUN_TEST(test_credentials_generated_and_persisted_on_first_boot);
+  RUN_TEST(test_credentials_too_short_stored_value_is_replaced);
+  RUN_TEST(test_credentials_closed_when_write_fails);
+  RUN_TEST(test_credentials_closed_when_write_does_not_persist);
+  RUN_TEST(test_auth_gate_registered_before_routes);
   RUN_TEST(test_update_completion_delays_before_restart_on_success);
   RUN_TEST(test_update_completion_no_restart_on_failure);
   return UNITY_END();

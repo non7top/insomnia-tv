@@ -9,7 +9,6 @@
 #include <functional>
 #include <string>
 
-#include "../config/SystemCredentials.h"
 #include "../version.h"
 #include "UpdateCompletion.h"
 
@@ -51,11 +50,39 @@ public:
 private:
   AsyncWebServerRequest* _request;
 };
+
+// Claims every unauthenticated request as soon as its headers are parsed, so
+// no route's body or upload callback ever sees it.
+class AuthGate : public AsyncWebHandler {
+public:
+  explicit AuthGate(const DeviceCredentials& credentials)
+      : _credentials(credentials) {}
+
+  bool canHandle(AsyncWebServerRequest* request) const override {
+    return !_credentials.ready() ||
+           !request->authenticate(DeviceCredentials::kUsername,
+                                  _credentials.password().c_str());
+  }
+
+  void handleRequest(AsyncWebServerRequest* request) override {
+    if (!_credentials.ready()) {
+      request->send(503, "text/plain", "No device password");
+      return;
+    }
+    request->requestAuthentication();
+  }
+
+private:
+  const DeviceCredentials& _credentials;
+};
 }  // namespace
 
 WebServer::WebServer(uint16_t port, SamsungTvDiscovery& discovery,
-                     ConfigManager& configMgr)
+                     ConfigManager& configMgr,
+                     const DeviceCredentials& credentials)
     : _server(port), _discovery(discovery), _configMgr(configMgr) {
+  // Handlers are matched in registration order: the gate must stay first.
+  _server.addHandler(new AuthGate(credentials));
   setupRoutes();
 }
 
@@ -103,9 +130,6 @@ void WebServer::begin() {
 
 void WebServer::setupRoutes() {
   _server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     // kIndexHtml is assembled from src/web/ui/ by scripts/embed_ui.py.
     AsyncWebServerResponse* res =
         request->beginResponse(200, "text/html", kIndexHtml);
@@ -114,9 +138,6 @@ void WebServer::setupRoutes() {
   });
 
   _server.on("/api/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     JsonDocument doc;
     doc["status"] = "ok";
     doc["ip"] = WiFi.localIP().toString();
@@ -150,9 +171,6 @@ void WebServer::setupRoutes() {
   });
 
   _server.on("/api/sensors", HTTP_GET, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     auto sensors = SensorManager::instance().listSensors();
     JsonDocument doc;
     JsonArray array = doc.to<JsonArray>();
@@ -176,13 +194,7 @@ void WebServer::setupRoutes() {
   });
 
   _server.on(
-      "/api/sensors", HTTP_POST,
-      [](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
-      },
-      NULL,
+      "/api/sensors", HTTP_POST, [](AsyncWebServerRequest*) {}, NULL,
       [this](AsyncWebServerRequest* request, uint8_t* data, size_t len,
              size_t index, size_t total) {
         JsonDocument doc;
@@ -217,9 +229,6 @@ void WebServer::setupRoutes() {
 
   _server.on("/api/sensors", HTTP_DELETE,
              [this](AsyncWebServerRequest* request) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                if (request->hasParam("id")) {
                  String id = request->getParam("id")->value();
 
@@ -252,9 +261,6 @@ void WebServer::setupRoutes() {
 
   _server.on(
       "/api/sensors/test", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
         if (request->hasParam("id", true)) {
           String id = request->getParam("id", true)->value();
           auto sensor = SensorManager::instance().getSensor(id.c_str());
@@ -296,12 +302,9 @@ void WebServer::setupRoutes() {
 
   // One-shot sensor probe without registering it in SensorManager.
   // Uses AsyncCallbackJsonWebHandler so the body is fully accumulated before
-  // our handler is called — avoids the deferred-send race with _send().
+  // our handler is called - avoids the deferred-send race with _send().
   _server.on("/api/probe", HTTP_POST,
              [this](AsyncWebServerRequest* request, JsonVariant& json) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                std::string type = json["type"] | "";
                bool available = false;
                int latencyMs = -1;
@@ -344,9 +347,6 @@ void WebServer::setupRoutes() {
              });
 
   _server.on("/api/scan", HTTP_POST, [this](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     xTaskCreate(
         [](void* pvParameters) {
           auto* self = static_cast<WebServer*>(pvParameters);
@@ -361,9 +361,6 @@ void WebServer::setupRoutes() {
 
   _server.on("/api/discovery", HTTP_GET,
              [this](AsyncWebServerRequest* request) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                JsonDocument doc;
                JsonArray array = doc.to<JsonArray>();
                for (const auto& tv : _discovery.getDiscoveredTvs()) {
@@ -377,12 +374,9 @@ void WebServer::setupRoutes() {
                request->send(200, "application/json", response);
              });
 
-  // GET /api/tv-config — live sensor contributions and power state
+  // GET /api/tv-config - live sensor contributions and power state
   _server.on(
       "/api/tv-config", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
         JsonDocument doc;
         if (_tvSm != nullptr) {
           const char* states[] = {"UNKNOWN", "ON", "OFF", "TRANSITIONING"};
@@ -402,11 +396,8 @@ void WebServer::setupRoutes() {
         request->send(200, "application/json", response);
       });
 
-  // POST /api/reboot — restarts after the response has been flushed
+  // POST /api/reboot - restarts after the response has been flushed
   _server.on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     xTaskCreate(
         [](void*) {
           vTaskDelay(pdMS_TO_TICKS(1000));
@@ -416,12 +407,9 @@ void WebServer::setupRoutes() {
     request->send(202, "application/json", "{\"status\":\"rebooting\"}");
   });
 
-  // GET /api/tv/control — Samsung pairing state for the UI
+  // GET /api/tv/control - Samsung pairing state for the UI
   _server.on(
       "/api/tv/control", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
         JsonDocument doc;
         if (_samsungTv != nullptr) {
           const char* states[] = {"idle", "waiting", "paired", "failed"};
@@ -436,13 +424,10 @@ void WebServer::setupRoutes() {
         request->send(200, "application/json", response);
       });
 
-  // POST /api/tv/pair {"host":"<ip>"} — starts pairing; the TV shows an
+  // POST /api/tv/pair {"host":"<ip>"} - starts pairing; the TV shows an
   // allow prompt. Poll GET /api/tv/control for the outcome.
   _server.on("/api/tv/pair", HTTP_POST,
              [this](AsyncWebServerRequest* request, JsonVariant& json) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                std::string host = json["host"] | "";
                if (_samsungTv == nullptr || host.empty()) {
                  request->send(400, "application/json",
@@ -471,12 +456,9 @@ void WebServer::setupRoutes() {
                              "{\"status\":\"pairing\"}");
              });
 
-  // POST /api/tv/power-off — manual test of the network power-off
+  // POST /api/tv/power-off - manual test of the network power-off
   _server.on(
       "/api/tv/power-off", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
         if (_samsungTv == nullptr || !_samsungTv->isPaired()) {
           request->send(409, "application/json",
                         "{\"error\":\"TV not paired\"}");
@@ -491,11 +473,8 @@ void WebServer::setupRoutes() {
         request->send(202, "application/json", "{\"status\":\"sent\"}");
       });
 
-  // GET /api/behavior — the sleep-sequence settings the Config tab edits
+  // GET /api/behavior - the sleep-sequence settings the Config tab edits
   _server.on("/api/behavior", HTTP_GET, [this](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     const Config& cfg = _configMgr.get();
     JsonDocument doc;
     doc["inactivity_timeout_min"] = cfg.inactivityTimeoutMin;
@@ -507,13 +486,10 @@ void WebServer::setupRoutes() {
     request->send(200, "application/json", response);
   });
 
-  // POST /api/behavior — any subset of the fields above; rejected as a whole
+  // POST /api/behavior - any subset of the fields above; rejected as a whole
   // if one is out of range.
   _server.on("/api/behavior", HTTP_POST,
              [this](AsyncWebServerRequest* request, JsonVariant& json) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                // Clamped into the field's type so validate() rejects an
                // out-of-range value instead of the read silently falling back
                // to the old one.
@@ -549,13 +525,10 @@ void WebServer::setupRoutes() {
 
   // GET /api/files/download?path=<path>
   // NOTE: specific sub-routes must be registered before GET /api/files because
-  // ESPAsyncWebServer matches by prefix — /api/files would capture /api/files/*
+  // ESPAsyncWebServer matches by prefix - /api/files would capture /api/files/*
   // if registered first.
   _server.on("/api/files/download", HTTP_GET,
              [](AsyncWebServerRequest* request) {
-               if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-                 return request->requestAuthentication();
-               }
                if (!request->hasParam("path")) {
                  request->send(400);
                  return;
@@ -568,11 +541,8 @@ void WebServer::setupRoutes() {
                request->send(LittleFS, path, "application/octet-stream", true);
              });
 
-  // GET /api/files/edit?path=<path> — return file contents as plain text
+  // GET /api/files/edit?path=<path> - return file contents as plain text
   _server.on("/api/files/edit", HTTP_GET, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     if (!request->hasParam("path")) {
       request->send(400);
       return;
@@ -597,15 +567,9 @@ void WebServer::setupRoutes() {
     request->send(200, "text/plain", content);
   });
 
-  // POST /api/files/edit — atomic save; hot-reloads config if applicable
+  // POST /api/files/edit - atomic save; hot-reloads config if applicable
   _server.on(
-      "/api/files/edit", HTTP_POST,
-      [](AsyncWebServerRequest* request) {
-        if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-          return request->requestAuthentication();
-        }
-      },
-      NULL,
+      "/api/files/edit", HTTP_POST, [](AsyncWebServerRequest*) {}, NULL,
       [this](AsyncWebServerRequest* request, uint8_t* data, size_t len,
              size_t index, size_t total) {
         if (index == 0) {
@@ -657,11 +621,8 @@ void WebServer::setupRoutes() {
         request->send(200, "application/json", "{\"status\":\"ok\"}");
       });
 
-  // GET /api/files — recursive LittleFS listing (must come after /api/files/*)
+  // GET /api/files - recursive LittleFS listing (must come after /api/files/*)
   _server.on("/api/files", HTTP_GET, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     JsonDocument doc;
     JsonArray array = doc.to<JsonArray>();
     std::function<void(const String&)> walk;
@@ -693,9 +654,6 @@ void WebServer::setupRoutes() {
 
   // DELETE /api/files?path=<path>
   _server.on("/api/files", HTTP_DELETE, [](AsyncWebServerRequest* request) {
-    if (!request->authenticate(kSystemUsername, kSystemPassword)) {
-      return request->requestAuthentication();
-    }
     if (!request->hasParam("path")) {
       request->send(400);
       return;
@@ -710,7 +668,7 @@ void WebServer::setupRoutes() {
     }
   });
 
-  // POST /api/files/upload?path=<path> — atomic multipart upload
+  // POST /api/files/upload?path=<path> - atomic multipart upload
   _server.on(
       "/api/files/upload", HTTP_POST,
       [](AsyncWebServerRequest* request) {
@@ -754,7 +712,7 @@ void WebServer::setupRoutes() {
 }
 #else
 WebServer::WebServer(uint16_t port, SamsungTvDiscovery& discovery,
-                     ConfigManager& configMgr)
+                     ConfigManager& configMgr, const DeviceCredentials&)
     : _discovery(discovery), _configMgr(configMgr) {}
 void WebServer::begin() {}
 void WebServer::setTvStateMachine(TvStateMachine* tvSm) {
