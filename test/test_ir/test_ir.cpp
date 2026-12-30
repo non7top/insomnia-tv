@@ -46,8 +46,8 @@ void test_ir_driver_basic() {
 
 void test_ir_driver_send_receive() {
   IrDriver driver(1, 2);
-  bool success = driver.send("NEC", 0x5678, 32);
-  TEST_ASSERT_EQUAL(true, success);
+  // Nothing is transmitted yet, so it must not report success.
+  TEST_ASSERT_FALSE(driver.send("NEC", 0x5678, 32));
   driver.receive();
   uint16_t len = 0;
   uint16_t* raw = driver.learn_raw(len);

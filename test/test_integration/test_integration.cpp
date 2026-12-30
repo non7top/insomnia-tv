@@ -10,9 +10,11 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "../../src/discovery/SamsungTvDiscovery.h"
 #include "../../src/sensors/SensorManager.h"
+#include "../../src/state/SleepPipeline.h"
 #include "../../src/tv/TvStateMachine.h"
 
 using InsomniaTV::SamsungTvDiscovery;
@@ -20,7 +22,7 @@ using InsomniaTV::SensorManager;
 using InsomniaTV::TvStateMachine;
 
 // ---------------------------------------------------------------------------
-// Controllable sensor — reused from test_tv, redefined here to keep suites
+// Controllable sensor - reused from test_tv, redefined here to keep suites
 // independent.
 // ---------------------------------------------------------------------------
 class MockSensor : public InsomniaTV::Sensor {
@@ -189,6 +191,95 @@ void test_full_pipeline_weights_flow_to_tv_sm(void) {
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
+// -- Sleep cycle to actuation ------------------------------------------------
+
+class FakeClock : public InsomniaTV::IClock {
+public:
+  uint32_t nowMs() const override { return now; }
+  void advanceMs(uint32_t ms) override { now += ms; }
+  uint32_t now = 0;
+};
+
+class RecordingIr : public InsomniaTV::IIrDriver {
+public:
+  std::vector<uint64_t> sent;
+  void begin() override {}
+  bool send(const std::string&, uint64_t code, uint16_t) override {
+    sent.push_back(code);
+    return true;
+  }
+  void receive() override {}
+  uint16_t* learn_raw(uint16_t& len) override {
+    len = 0;
+    return nullptr;
+  }
+  bool hasDecoded() const override { return false; }
+  std::string lastProtocol() const override { return ""; }
+  uint64_t lastCode() const override { return 0; }
+  uint16_t lastBits() const override { return 0; }
+};
+
+struct CycleRig {
+  FakeClock clock;
+  RecordingIr ir;
+  InsomniaTV::ConfigManager config;
+  bool paired = false;
+  int networkPowerOffs = 0;
+  std::vector<int> networkSteps;
+  InsomniaTV::SleepStateMachine sleep{clock, 1000};
+  std::unique_ptr<InsomniaTV::SleepPipeline> pipeline;
+
+  CycleRig() {
+    InsomniaTV::Config c = config.get();
+    c.rampIntervalMin = 1;
+    c.maxRampStepsBeforePoweroff = 3;
+    c.irVolumeDownCode = 0x11;
+    c.irPowerCode = 0x22;
+    config.set(c);
+    InsomniaTV::NetworkTvActions tv;
+    tv.isPaired = [this] { return paired; };
+    tv.powerOff = [this] { networkPowerOffs++; };
+    tv.volumeDown = [this](uint8_t step) { networkSteps.push_back(step); };
+    pipeline.reset(new InsomniaTV::SleepPipeline(clock, sleep, ir, config, tv));
+  }
+
+  void run(int minutes) {
+    for (int i = 0; i < minutes; i++) {
+      clock.now += 60000;
+      pipeline->tick();
+    }
+  }
+};
+
+void test_sleep_cycle_sends_ir_volume_down_then_power(void) {
+  CycleRig rig;
+  rig.run(5);
+  TEST_ASSERT_EQUAL(4, rig.ir.sent.size());
+  TEST_ASSERT_TRUE(rig.ir.sent[0] == 0x11 && rig.ir.sent[2] == 0x11);
+  TEST_ASSERT_TRUE(rig.ir.sent[3] == 0x22);
+}
+
+void test_sleep_cycle_uses_network_when_paired(void) {
+  CycleRig rig;
+  rig.paired = true;
+  rig.run(5);
+  TEST_ASSERT_EQUAL(0, rig.ir.sent.size());
+  TEST_ASSERT_EQUAL(3, rig.networkSteps.size());
+  TEST_ASSERT_EQUAL_INT(1, rig.networkSteps[0]);
+  TEST_ASSERT_EQUAL_INT(3, rig.networkSteps[2]);
+  TEST_ASSERT_EQUAL_INT(1, rig.networkPowerOffs);
+}
+
+void test_activity_mid_ramp_stops_actuation(void) {
+  CycleRig rig;
+  rig.sleep.setInactivityTimeoutMs(3600000);
+  rig.run(61);  // idle timeout, then the first ramp step
+  TEST_ASSERT_EQUAL(1, rig.ir.sent.size());
+  rig.sleep.onIrActivity();
+  rig.run(10);
+  TEST_ASSERT_EQUAL(1, rig.ir.sent.size());
+}
+
 int main(void) {
   UNITY_BEGIN();
 
@@ -205,5 +296,8 @@ int main(void) {
 
   RUN_TEST(test_full_pipeline_weights_flow_to_tv_sm);
 
+  RUN_TEST(test_sleep_cycle_sends_ir_volume_down_then_power);
+  RUN_TEST(test_sleep_cycle_uses_network_when_paired);
+  RUN_TEST(test_activity_mid_ramp_stops_actuation);
   return UNITY_END();
 }

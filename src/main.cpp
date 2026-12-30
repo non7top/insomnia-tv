@@ -21,7 +21,7 @@
 #include "ir/IrDriver.h"
 #include "network/WifiSetup.h"
 #include "sensors/SensorManager.h"
-#include "state/RampScheduler.h"
+#include "state/SleepPipeline.h"
 #include "state/SleepStateMachine.h"
 #include "tv/ArduinoSamsungTransport.h"
 #include "tv/SamsungTvController.h"
@@ -31,7 +31,7 @@
 // Onboard LED (active-low) for nologo C3 super mini
 #define STATUS_LED_PIN 8
 
-// IR blaster/receiver pins — no physical IR hardware attached yet;
+// IR blaster/receiver pins - no physical IR hardware attached yet;
 // IrDriver::begin()/send()/receive() are no-op stubs today, so these are
 // placeholders, safe to wire ahead of the real hardware (see #48).
 #define IR_TX_PIN 4
@@ -57,7 +57,7 @@ static InsomniaTV::SamsungTvController samsungTv(samsungTransport);
 static InsomniaTV::TvStateMachine* tvSm = nullptr;
 static InsomniaTV::SleepStateMachine* sleepSm = nullptr;
 static InsomniaTV::ActivityTracker* activityTracker = nullptr;
-static InsomniaTV::RampScheduler* rampScheduler = nullptr;
+static InsomniaTV::SleepPipeline* sleepPipeline = nullptr;
 
 void updateStatusLed() {
   float phase = (millis() % kStatusLedBreathPeriodMs) /
@@ -153,14 +153,14 @@ void setup() {
 
   Serial.println("\n[insomniaTV] Initializing...");
 
-  // Status LED — slow breathing heartbeat (active-low), on its own task
+  // Status LED - slow breathing heartbeat (active-low), on its own task
   ledcAttach(STATUS_LED_PIN, kStatusLedFreqHz, kStatusLedResolutionBits);
   ledcWrite(STATUS_LED_PIN, 255);  // start off
   xTaskCreate(statusLedTask, "status_led", 2048, NULL, 1, NULL);
   xTaskCreate(sensorPollTask, "sensor_tick", 4096, NULL, 1, NULL);
   xTaskCreate(wifiWatchdogTask, "wifi_watchdog", 4096, NULL, 1, NULL);
 
-  // Filesystem — must be mounted before any config or file-manager access
+  // Filesystem - must be mounted before any config or file-manager access
   if (!LittleFS.begin(true)) {
     Serial.println("[insomniaTV] LittleFS mount failed");
   }
@@ -189,7 +189,7 @@ void setup() {
   // WiFi Setup
   wifiSetup.begin();
 
-  // Samsung network control — pairing is done from the web UI; the token it
+  // Samsung network control - pairing is done from the web UI; the token it
   // yields is persisted so power-off keeps working across reboots.
   samsungTv.configure(configMgr.get().tvControlHost,
                       configMgr.get().tvControlToken,
@@ -210,7 +210,7 @@ void setup() {
   InsomniaTV::SensorManager::instance().init(
       configMgr.get().sensorsJson.c_str(), tvDiscovery);
 
-  // TV State Machine — restore detection-sensor config from stored JSON
+  // TV State Machine - restore detection-sensor config from stored JSON
   Serial.println("[insomniaTV] Initializing TV state machine...");
   tvSm = new InsomniaTV::TvStateMachine(InsomniaTV::SensorManager::instance());
   {
@@ -239,7 +239,7 @@ void setup() {
     tvSm->begin(tvDoc);
   }
 
-  // Sleep State Machine — inactivity timeout from behavior config
+  // Sleep State Machine - inactivity timeout from behavior config
   uint32_t timeoutMs =
       static_cast<uint32_t>(configMgr.get().inactivityTimeoutMin) * 60000UL;
   sleepSm = new InsomniaTV::SleepStateMachine(systemClock, timeoutMs);
@@ -250,47 +250,28 @@ void setup() {
     }
   });
 
-  // IR — begin() is a no-op until real hardware exists (see #48); safe to
+  // IR - begin() is a no-op until real hardware exists (see #48); safe to
   // wire the call sites now so nothing else needs to change once it's real.
   irDriver.begin();
   activityTracker = new InsomniaTV::ActivityTracker(timeoutMs);
 
-  // Ramp sequence: periodic volume-down while warning, then hand off to
-  // POWERING_OFF/FALLBACK_OFF via onRampComplete().
-  {
-    const auto& cfg = configMgr.get();
-    rampScheduler = new InsomniaTV::RampScheduler(
-        systemClock, cfg.rampIntervalMin * 60000UL,
-        cfg.maxRampStepsBeforePoweroff,
-        [] {
-          if (samsungTv.isPaired()) {
-            // The scheduler counts a step after this callback returns.
-            uintptr_t step = rampScheduler->stepCount() + 1;
-            xTaskCreate(samsungVolumeDownTask, "tv_voldown", 10240,
-                        reinterpret_cast<void*>(step), 1, NULL);
-            return;
-          }
-          const auto& c = configMgr.get();
-          irDriver.send(c.irVolumeDownProtocol, c.irVolumeDownCode,
-                        c.irVolumeDownBits);
-        },
-        [] { sleepSm->onRampComplete(); });
-  }
-  sleepSm->setRampStartCallback([] { rampScheduler->start(); });
-  sleepSm->setRampCancelCallback([] { rampScheduler->stop(); });
-  sleepSm->setPowerOffCallback([] {
-    if (samsungTv.isPaired()) {
-      xTaskCreate(samsungPowerOffTask, "tv_poweroff", 10240, NULL, 1, NULL);
-      return;
-    }
-    const auto& c = configMgr.get();
-    irDriver.send(c.irPowerProtocol, c.irPowerCode, c.irPowerBits);
-  });
+  // Ramp steps and power-off go to the paired TV over the network, else IR.
+  InsomniaTV::NetworkTvActions tvActions;
+  tvActions.isPaired = [] { return samsungTv.isPaired(); };
+  tvActions.powerOff = [] {
+    xTaskCreate(samsungPowerOffTask, "tv_poweroff", 10240, NULL, 1, NULL);
+  };
+  tvActions.volumeDown = [](uint8_t step) {
+    xTaskCreate(samsungVolumeDownTask, "tv_voldown", 10240,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(step)), 1, NULL);
+  };
+  sleepPipeline = new InsomniaTV::SleepPipeline(systemClock, *sleepSm, irDriver,
+                                                configMgr, tvActions);
 
-  // Interim, testable activity signal — no real IR hardware to detect
+  // Interim, testable activity signal - no real IR hardware to detect
   // remote-control activity yet, so treat a configured "presence_phone"
   // ping sensor (reserved id, not a schema field) as a stand-in presence
-  // signal. This is a test/stub convention, not the final design — see
+  // signal. This is a test/stub convention, not the final design - see
   // #62 for the planned generalized presence-fusion replacement.
   InsomniaTV::SensorManager::instance().subscribeValueChange(
       [](const std::string& id, bool value) {
@@ -304,8 +285,8 @@ void setup() {
       [](const InsomniaTV::Config&, const InsomniaTV::Config& next) {
         sleepSm->setInactivityTimeoutMs(
             static_cast<uint32_t>(next.inactivityTimeoutMin) * 60000UL);
-        rampScheduler->setIntervalMs(next.rampIntervalMin * 60000UL);
-        rampScheduler->setMaxSteps(next.maxRampStepsBeforePoweroff);
+        sleepPipeline->ramp().setIntervalMs(next.rampIntervalMin * 60000UL);
+        sleepPipeline->ramp().setMaxSteps(next.maxRampStepsBeforePoweroff);
       });
 
   webServer.setTvStateMachine(tvSm);
@@ -319,15 +300,12 @@ void setup() {
 
 void loop() {
   wifiSetup.handleResetButton();
-  if (sleepSm != nullptr) {
-    sleepSm->tick();
-  }
-  if (rampScheduler != nullptr) {
-    rampScheduler->tick();
+  if (sleepPipeline != nullptr) {
+    sleepPipeline->tick();
   }
 
   // No-op today (IrDriver::receive()/hasDecoded() are stubs) until real IR
-  // hardware exists — see #48.
+  // hardware exists - see #48.
   irDriver.receive();
   if (irDriver.hasDecoded() && activityTracker != nullptr &&
       sleepSm != nullptr) {

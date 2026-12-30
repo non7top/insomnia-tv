@@ -14,8 +14,10 @@ void IrDriver::begin() {
 }
 
 bool IrDriver::send(const std::string& protocol, uint64_t code, uint16_t bits) {
-  // Send IR implementation
-  return true;
+#if defined(ARDUINO)
+  Serial.println("[IrDriver] IR transmit not implemented, nothing sent (#48)");
+#endif
+  return false;
 }
 
 void IrDriver::receive() {
