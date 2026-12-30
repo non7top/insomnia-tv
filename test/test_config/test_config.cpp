@@ -25,7 +25,6 @@ void test_config_defaults(void) {
   TEST_ASSERT_EQUAL_UINT32(1000, cfg.tvVerifyTimeoutMs);
   TEST_ASSERT_EQUAL_UINT8(3, cfg.tvVerifyRetries);
   TEST_ASSERT_EQUAL_UINT16(80, cfg.webPort);
-  TEST_ASSERT_FALSE(cfg.webAuthEnabled);
   TEST_ASSERT_EQUAL_STRING("home/insomnia_tv", cfg.mqttTopicRoot.c_str());
   TEST_ASSERT_EQUAL_STRING("insomniatv-esp32", cfg.mqttClientId.c_str());
 }
@@ -246,7 +245,6 @@ void test_config_json_roundtrip(void) {
   original.irPowerBits = 20;
   original.irLearnedCodesPath = "/custom_learned.json";
   original.webPort = 8080;
-  original.webAuthEnabled = true;
 
   // Serialize to JSON
   std::string json = mgr.testToJson(original);
@@ -296,7 +294,6 @@ void test_config_json_roundtrip(void) {
   TEST_ASSERT_EQUAL_STRING(original.irLearnedCodesPath.c_str(),
                            parsed.irLearnedCodesPath.c_str());
   TEST_ASSERT_EQUAL_UINT16(original.webPort, parsed.webPort);
-  TEST_ASSERT_EQUAL_INT(original.webAuthEnabled, parsed.webAuthEnabled);
 }
 
 void test_config_json_logic(void) {
@@ -326,7 +323,6 @@ void test_config_json_logic(void) {
   cfg.irVolumeDownBits = 12;
   cfg.irLearnedCodesPath = "/test_learned.json";
   cfg.webPort = 8080;
-  cfg.webAuthEnabled = true;
 
   std::string json = mgr.testToJson(cfg);
   InsomniaTV::Config parsed;
@@ -342,7 +338,6 @@ void test_config_json_logic(void) {
                            parsed.tvVerifyMethod.c_str());
   TEST_ASSERT_EQUAL_UINT64(cfg.irVolumeUpCode, parsed.irVolumeUpCode);
   TEST_ASSERT_EQUAL_UINT16(cfg.webPort, parsed.webPort);
-  TEST_ASSERT_EQUAL_INT(cfg.webAuthEnabled, parsed.webAuthEnabled);
 }
 
 // ---------------------------------------------------------------------------

@@ -44,7 +44,11 @@ ConfigManager (LittleFS JSON) <-> WebServer (dashboard, sensors, files, OTA)
 
 ## Status
 
-Work is tracked in GitHub issues rather than the old phase table. Open areas: IR actuation (#48), more sensor types (#60-#62), OTA rollback (#70), credentials (#51), and the ESPHome evaluation (#80).
+Work is tracked in GitHub issues rather than the old phase table. Open areas: IR actuation (#48), more sensor types (#60-#62), OTA rollback (#70), and the ESPHome evaluation (#80).
+
+## Login
+
+The web UI and OTA use the user `admin` and a password generated on the device's first boot. Read it from the serial console (`pio device monitor`, then reset the board). For OTA uploads set `INSOMNIATV_PASSWORD`. Erasing the whole flash makes the device generate a new one.
 
 ## Configuration
 
